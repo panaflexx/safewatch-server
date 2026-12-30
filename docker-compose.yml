@@ -16,6 +16,9 @@ services:
       SAFEWATCH_JWT_SECRET: ${SAFEWATCH_JWT_SECRET:?Set SAFEWATCH_JWT_SECRET in .env}
       SAFEWATCH_ADMISSIONS_URL: http://admissions:8082
       SAFEWATCH_SESSIONS_URL: http://sessions:8083
+      SAFEWATCH_JWT_TTL: ${SAFEWATCH_JWT_TTL:-3600}
+      SAFEWATCH_SIP_SERVER: ${SAFEWATCH_SIP_SERVER:-elprado.local}
+      SAFEWATCH_SIP_VERIFY_SERVER: ${SAFEWATCH_SIP_VERIFY_SERVER:-0}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "http://localhost:8081/health"]
       interval: 5s
@@ -41,7 +44,7 @@ services:
     environment:
       <<: *service-environment
       SAFEWATCH_LOCAL_USERS_FILE: /app/sessions/local-users.json
-      SAFEWATCH_SESSION_IDLE_TIMEOUT: "45"
+      SAFEWATCH_SESSION_IDLE_TIMEOUT: ${SAFEWATCH_SESSION_IDLE_TIMEOUT:-45}
     depends_on:
       admissions:
         condition: service_healthy
@@ -59,7 +62,6 @@ services:
       <<: *service-environment
       SAFEWATCH_API_KEY: ${SAFEWATCH_API_KEY:?Set SAFEWATCH_API_KEY in .env}
       SAFEWATCH_DEVICES_URL: http://devices:8081
-      SAFEWATCH_JWT_TTL: "3600"
     ports:
       - "${SAFEWATCH_PORT:-8080}:8080"
     depends_on:
