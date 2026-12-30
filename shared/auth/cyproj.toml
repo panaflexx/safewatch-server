@@ -1,0 +1,10 @@
+name = "safewatch-auth"
+version = "0.1.0"
+kind = "lib"
+sources = ["auth.cy"]
+
+[compiler]
+warn_copy = false
+
+[link]
+libs = ["crypto"]

@@ -1,0 +1,16 @@
+name = "safewatch-gateway"
+version = "0.1.0"
+sources = ["src/*.cy"]
+
+[compiler]
+warn_copy = false
+
+[link]
+libs = ["dl", "crypto"]
+
+[deps]
+http = "shared/http"
+auth = "shared/auth"
+
+[profile.release]
+opt = 3

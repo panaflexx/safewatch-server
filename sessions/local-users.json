@@ -1,0 +1,32 @@
+[
+  {
+    "username": "admin",
+    "displayName": "SafeWatch Administrator",
+    "password": "admin-password",
+    "supervisor": true
+  },
+  {
+    "username": "tesla",
+    "displayName": "Nikola Tesla",
+    "password": "tesla-password",
+    "supervisor": false
+  },
+  {
+    "username": "albert",
+    "displayName": "Albert Einstein",
+    "password": "albert-password",
+    "supervisor": false
+  },
+  {
+    "username": "isaac",
+    "displayName": "Isaac Newton",
+    "password": "isaac-password",
+    "supervisor": false
+  },
+  {
+    "username": "sagan",
+    "displayName": "Carl Sagan",
+    "password": "sagan-password",
+    "supervisor": false
+  }
+]

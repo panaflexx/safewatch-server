@@ -1,0 +1,18 @@
+name = "safewatch-admissions"
+version = "0.1.0"
+sources = ["src/*.cy"]
+includes = ["src"]
+
+[compiler]
+warn_copy = false
+
+[link]
+libs = ["sqlite3", "crypto", "dl"]
+
+[deps]
+http = "../shared/http"
+auth = "../shared/auth"
+scoped = "../shared/scoped"
+
+[profile.release]
+opt = 3

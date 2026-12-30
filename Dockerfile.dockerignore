@@ -1,0 +1,14 @@
+**
+!classyc/**
+!safewatch-server/**
+
+classyc/.git/
+classyc/bin/
+classyc/CMakeFiles/
+classyc/CMakeCache.txt
+classyc/compile_commands.json
+classyc/ext/mir/.git/
+classyc/ext/mir/CMakeFiles/
+safewatch-server/**/build/
+safewatch-server/data/
+safewatch-server/.git/

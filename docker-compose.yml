@@ -1,0 +1,80 @@
+x-service-common: &service-common
+  build:
+    context: ..
+    dockerfile: safewatch-server/Dockerfile
+  image: safewatch-server:latest
+  restart: unless-stopped
+  working_dir: /data
+  volumes:
+    - safewatch-data:/data
+
+services:
+  devices:
+    <<: *service-common
+    command: /app/devices/build/release/safewatch-devices
+    environment: &service-environment
+      SAFEWATCH_JWT_SECRET: ${SAFEWATCH_JWT_SECRET:?Set SAFEWATCH_JWT_SECRET in .env}
+      SAFEWATCH_ADMISSIONS_URL: http://admissions:8082
+      SAFEWATCH_SESSIONS_URL: http://sessions:8083
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8081/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  admissions:
+    <<: *service-common
+    command: /app/admissions/build/release/safewatch-admissions
+    environment:
+      <<: *service-environment
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8082/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  sessions:
+    <<: *service-common
+    command: /app/sessions/build/release/safewatch-sessions
+    environment:
+      <<: *service-environment
+      SAFEWATCH_LOCAL_USERS_FILE: /app/sessions/local-users.json
+      SAFEWATCH_SESSION_IDLE_TIMEOUT: "45"
+    depends_on:
+      admissions:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8083/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  gateway:
+    <<: *service-common
+    command: /app/build/release/safewatch-gateway
+    environment:
+      <<: *service-environment
+      SAFEWATCH_API_KEY: ${SAFEWATCH_API_KEY:?Set SAFEWATCH_API_KEY in .env}
+      SAFEWATCH_DEVICES_URL: http://devices:8081
+      SAFEWATCH_JWT_TTL: "3600"
+    ports:
+      - "${SAFEWATCH_PORT:-8080}:8080"
+    depends_on:
+      devices:
+        condition: service_healthy
+      admissions:
+        condition: service_healthy
+      sessions:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+volumes:
+  safewatch-data:

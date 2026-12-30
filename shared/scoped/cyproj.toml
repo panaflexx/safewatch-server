@@ -1,0 +1,11 @@
+name = "safewatch-scoped"
+version = "0.1.0"
+kind = "lib"
+sources = ["scoped.cy"]
+includes = ["."]
+
+[compiler]
+warn_copy = false
+
+[link]
+libs = ["dl"]
