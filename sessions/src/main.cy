@@ -10,21 +10,21 @@ static Response* unauthorized() {
 }
 
 Response* app_handle(Request* req) {
-    if (req->path == "/api/v1/auth/login") return route_dispatch(req);
-    if (req->path.StartsWith("/api/")
-        && !auth_bearer_valid(req->header("Authorization"), g_sessions_jwt_secret))
+    if (req.path == "/api/v1/auth/login") return route_dispatch(req);
+    if (req.path.StartsWith("/api/")
+        && !auth_bearer_valid(req.header("Authorization"), g_sessions_jwt_secret))
         return unauthorized();
     return route_dispatch(req);
 }
 
-static String env_or(char* name, String fallback) {
+static String env_or(String name, String fallback) {
     String value = getenv(name);
-    if ((char*)value == NULL || ((char*)value)[0] == 0) return fallback;
-    return value;
+    return (value == null || value.Empty()) ? fallback : value;
 }
 
 int main(int argc, char** argv) {
     int port = atoi(env_or("SAFEWATCH_SESSIONS_PORT", env_or("PORT", "8083")));
+    int workers = atoi(env_or("SAFEWATCH_WORKERS", "4"));
     String db_path = env_or("SAFEWATCH_SESSIONS_DB", "data/sessions.db");
     g_sessions_jwt_secret = env_or("SAFEWATCH_JWT_SECRET", "");
     g_sessions_admissions_url = env_or("SAFEWATCH_ADMISSIONS_URL", g_sessions_admissions_url);
@@ -34,7 +34,7 @@ int main(int argc, char** argv) {
     String local_users_file = env_or("SAFEWATCH_LOCAL_USERS_FILE", "sessions/local-users.json");
     if (local_users.Empty() && File.IsFile(local_users_file))
         local_users = File.ReadText(local_users_file);
-    if (strlen((char*)g_sessions_jwt_secret) < 32) {
+    if (strlen(g_sessions_jwt_secret) < 32) {
         fprintf(stderr, "SAFEWATCH_JWT_SECRET must contain at least 32 bytes\n");
         return 2;
     }
@@ -53,8 +53,10 @@ int main(int argc, char** argv) {
             port = atoi(arg.Substr(7, (int)arg.Length() - 7));
         else if (arg.StartsWith("--db="))
             db_path = arg.Substr(5, (int)arg.Length() - 5);
+        else if (arg.StartsWith("--workers="))
+            workers = atoi(arg.Substr(10, (int)arg.Length() - 10));
         else {
-            fprintf(stderr, "usage: safewatch-sessions [--port=8083] [--db=data/sessions.db]\n");
+            fprintf(stderr, "usage: safewatch-sessions [--port=8083] [--db=data/sessions.db] [--workers=4]\n");
             return 2;
         }
     }
@@ -79,9 +81,12 @@ int main(int argc, char** argv) {
     if (sessions_boot(db_path) != 0) return 1;
     if (sessions_seed_users(local_users) != 0) return 1;
 
-    printf("SafeWatch session API listening on http://127.0.0.1:%d\n", port);
+    if (db_path == ":memory:") workers = 1;
+    if (workers < 1) workers = 1;
+    if (workers > 32) workers = 32;
+    printf("SafeWatch session API listening on http://127.0.0.1:%d (%d workers)\n", port, workers);
     for (auto route in route_list())
         printf("  %-6s %s\n", route.method, route.path);
     fflush(stdout);
-    return serve(port);
+    return serve_workers(port, workers);
 }

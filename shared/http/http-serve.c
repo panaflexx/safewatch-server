@@ -155,9 +155,9 @@ static int env_int(const char *name, int fallback) {
    HTTP_KEEPALIVE_TIMEOUT) frees a worker if the peer goes quiet. */
 void http_handle_client(int cfd) {
     long cap = 8192, len = 0;
-    /* unowned: one malloc spanning the keep-alive loop; freed on every exit. */
-    unowned char *buf = (char *) malloc(cap);
+    char *buf = (char *) malloc(cap);
     if (buf == NULL) return;
+    defer free(buf);
 
     int idle = env_int("HTTP_KEEPALIVE_TIMEOUT", 5);
     if (idle < 1) idle = 1;
@@ -186,14 +186,15 @@ void http_handle_client(int cfd) {
             if (header_end >= 0 && len >= header_end + content_len) break;
 
             if (len + 1 >= cap) {
-                if (cap >= HTTP_BUF_MAX) { free(buf); return; }
+                if (cap >= HTTP_BUF_MAX) return;
                 cap = cap * 2;
                 if (cap > HTTP_BUF_MAX) cap = HTTP_BUF_MAX;
-                buf = (char *) realloc(buf, cap);
-                if (buf == NULL) return;
+                char *grown = (char *) realloc(buf, cap);
+                if (grown == NULL) return;
+                buf = grown;
             }
             long n = recv(cfd, buf + len, cap - len - 1, 0);
-            if (n <= 0) { free(buf); return; }  /* peer close or idle timeout */
+            if (n <= 0) return;  /* peer close or idle timeout */
             len = len + n;
             buf[len] = 0;
         }
@@ -203,7 +204,7 @@ void http_handle_client(int cfd) {
 
         char *method = buf;
         char *sp1 = strchr(buf, ' ');
-        if (sp1 == NULL) { free(buf); return; }
+        if (sp1 == NULL) return;
         *sp1 = 0;
         char *target = sp1 + 1;
         char *sp2 = strchr(target, ' ');
@@ -215,26 +216,25 @@ void http_handle_client(int cfd) {
         char *path = target;
         char *body = buf + header_end;
 
-        unowned Request *req = new Request(method, path, query, body);
-        req_attach_raw(req, buf, header_end, body, content_len);
-        unowned Response *res = app_handle(req);
-        if (res == 0) { delete req; free(buf); return; }
-        res->keep_alive = close_after ? 0 : 1;
+        {
+            owned Request *req = new Request(method, path, query, body);
+            req_attach_raw(req, buf, header_end, body, content_len);
+            owned Response *res = app_handle(req);
+            if (res == null) return;
+            res.keep_alive = close_after ? 0 : 1;
 
-        String msg = res->wire();
-        send(cfd, (char *) msg, (long) strlen((char *) msg), 0);
+            String msg = res.wire();
+            send(cfd, msg, (long) strlen(msg), 0);
 
-        if (getenv("HTTP_QUIET") == 0) {
-            printf("  %s %s%s%s -> %d%s\n",
-                   (char *) method, (char *) path,
-                   query[0] != 0 ? "?" : "", (char *) query,
-                   res->status,
-                   res->keep_alive ? "  ka" : "");
-            fflush(stdout);
+            if (getenv("HTTP_QUIET") == 0) {
+                printf("  %s %s%s%s -> %d%s\n",
+                       method, path,
+                       query[0] != 0 ? "?" : "", query,
+                       res.status,
+                       res.keep_alive ? "  ka" : "");
+                fflush(stdout);
+            }
         }
-
-        delete res;
-        delete req;
         nserved++;
 
         if (close_after) break;
@@ -246,7 +246,6 @@ void http_handle_client(int cfd) {
         len = rest;
         buf[len] = 0;
     }
-    free(buf);
 }
 
 /* http_listen — bind + listen on 0.0.0.0:port.  Returns the listen fd, or -1. */

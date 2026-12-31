@@ -8,7 +8,7 @@
 
 #define SESSION_UTC_NOW "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
-extern Sqlite* g_sessions_db;
+Sqlite* sessions_db();
 extern String g_sessions_jwt_secret;
 extern String g_sessions_admissions_url;
 extern int g_sessions_token_ttl;
@@ -18,12 +18,12 @@ int sessions_boot(String db_path);
 int sessions_seed_users(String users_json);
 Response* session_payload(String session_id);
 
-static int session_is_string(dict value) {
+static bool session_is_string(dict value) {
     return value != 0 && value.Type() == DICT_STRING;
 }
 
-static int session_nonempty_string(dict value) {
-    if (!session_is_string(value)) return 0;
+static bool session_nonempty_string(dict value) {
+    if (!session_is_string(value)) return false;
     String text = (char*)value;
     return !text.Trim().Empty();
 }
@@ -33,7 +33,7 @@ static String session_string_or(dict value, String fallback) {
 }
 
 static String session_database_now() {
-    dict row = g_sessions_db.QueryOne("SELECT " SESSION_UTC_NOW " AS now");
+    dict row = sessions_db().QueryOne("SELECT " SESSION_UTC_NOW " AS now");
     return (char*)row.now;
 }
 

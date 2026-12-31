@@ -6,17 +6,17 @@ extern int auth_bearer_supervisor(String authorization, String secret);
 
 int scoped_is_supervisor(String authorization, String secret) {
     String subject = auth_bearer_subject(authorization, secret);
-    if ((char*)subject != NULL
+    if (subject != null
         && (subject == "safewatch-admin" || subject == "safewatch-session-service")) return 1;
     return auth_bearer_supervisor(authorization, secret);
 }
 
 dict scoped_assignments(String authorization, String sessions_url) {
-    if ((char*)authorization == NULL || (char*)sessions_url == NULL) return 0;
-    owned auto headers = new List<String>();
+    if (authorization == null || sessions_url == null) return 0;
+    auto headers = List<String>();
     headers.Add("Authorization: " + authorization);
     headers.Add("Connection: close");
-    owned HttpResponse* response = Http.Get(sessions_url + "/api/v1/session", headers);
+    owned HttpResponse* response = Http.Get(sessions_url + "/api/v1/session", &headers);
     if (!response.Ok()) return 0;
     dict body = response.AsDict();
     if (body == 0 || body.Type() != DICT_OBJECT || body.patients.Type() != DICT_ARRAY)
@@ -25,7 +25,7 @@ dict scoped_assignments(String authorization, String sessions_url) {
 }
 
 int scoped_has_admission(dict assignments, String admission_id) {
-    if (assignments == 0 || assignments.Type() != DICT_ARRAY || (char*)admission_id == NULL)
+    if (assignments == 0 || assignments.Type() != DICT_ARRAY || admission_id == null)
         return 0;
     for (dict assignment in assignments) {
         if (assignment.patientId.Type() != DICT_STRING) continue;

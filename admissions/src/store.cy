@@ -3,18 +3,33 @@
 
 #define UTC_NOW "strftime('%Y-%m-%dT%H:%M:%fZ','now')"
 
-Sqlite* g_admissions_db = NULL;
+static String g_admissions_db_path = "";
+static Sqlite* g_admissions_mem_db = null;
+static _Thread_local Sqlite* t_admissions_db = null;
+
+Sqlite* admissions_db() {
+    if (g_admissions_db_path == ":memory:") return g_admissions_mem_db;
+    if (t_admissions_db == null) {
+        t_admissions_db = Sqlite.OpenOrThrow(g_admissions_db_path);
+        t_admissions_db.Execute("PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
+    }
+    return t_admissions_db;
+}
 
 int admissions_boot(String db_path) {
     try {
-        g_admissions_db = Sqlite.Open(db_path);
-        if (g_admissions_db == NULL || !g_admissions_db.IsOpen) {
+        g_admissions_db_path = db_path;
+        Sqlite* db = Sqlite.Open(db_path);
+        if (db == null || !db.IsOpen) {
+            delete db;
             fprintf(stderr, "cannot open admissions database: %s\n", db_path);
             return 1;
         }
-        g_admissions_db.Execute(
+        if (db_path == ":memory:") g_admissions_mem_db = db;
+        else t_admissions_db = db;
+        db.Execute(
             "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA foreign_keys=ON;");
-        g_admissions_db.Execute(
+        db.Execute(
             "CREATE TABLE IF NOT EXISTS patients ("
             " id VARCHAR(16) PRIMARY KEY DEFAULT (lower(hex(randomblob(8)))),"
             " First VARCHAR(64) NOT NULL,"
@@ -57,7 +72,7 @@ int admissions_boot(String db_path) {
 static Response* admissions_health(Request* req) {
     (void)req;
     try {
-        dict check = g_admissions_db.QueryOne("SELECT 1 AS ok");
+        dict check = admissions_db().QueryOne("SELECT 1 AS ok");
         if (check == 0) return resp_500("database unavailable");
         dict body = { "ok": true, "service": "safewatch-admissions" };
         return resp_ok(body.Json());

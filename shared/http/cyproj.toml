@@ -1,7 +1,8 @@
 name = "safewatch-http"
 version = "0.1.0"
 kind = "lib"
-sources = ["http-serve.c"]
+sources = ["http-serve.c", "http-serve-workers.cy"]
 
 [compiler]
 warn_copy = false
+fibers = true
