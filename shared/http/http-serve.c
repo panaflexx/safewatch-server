@@ -31,6 +31,8 @@ extern int  accept(int fd, void *addr, void *addrlen);
 extern long recv(int fd, void *buf, long len, int flags);
 extern long send(int fd, void *buf, long len, int flags);
 extern int  close(int fd);
+extern int  shutdown(int fd, int how);
+extern int  poll(void *fds, unsigned long nfds, int timeout);
 extern void *signal(int signum, void *handler);
 
 /* Avoid libc htons (Darwin maps it to OSSwapInt16, not a useful AOT symbol). */
@@ -56,8 +58,46 @@ struct sockaddr_in {
 #define SO_RCVTIMEO   20
 #endif
 #define SIG_IGN_PTR   ((void*)1)
+#define SIGINT        2
 #define SIGPIPE       13
+#define SIGTERM       15
+#define SHUT_RDWR     2
+#define POLLIN_EV     1
 #define HTTP_BUF_MAX  (1 << 20)
+
+struct cy_pollfd {
+    int   fd;
+    short events;
+    short revents;
+};
+
+static volatile int g_http_stop = 0;
+static int g_http_listen_fd = -1;
+
+static void http_on_signal(int sig) {
+    (void)sig;
+    g_http_stop = 1;
+    if (g_http_listen_fd >= 0) shutdown(g_http_listen_fd, SHUT_RDWR);
+}
+
+int http_should_stop(void) {
+    return g_http_stop != 0;
+}
+
+int http_accept_wait(int sfd) {
+    while (!g_http_stop) {
+        struct cy_pollfd pfd;
+        pfd.fd = sfd;
+        pfd.events = POLLIN_EV;
+        pfd.revents = 0;
+        int r = poll(&pfd, 1, 200);
+        if (g_http_stop) return -1;
+        if (r <= 0) continue;
+        int cfd = accept(sfd, 0, 0);
+        if (cfd >= 0) return cfd;
+    }
+    return -1;
+}
 
 struct cy_timeval {
     long tv_sec;
@@ -250,7 +290,10 @@ void http_handle_client(int cfd) {
 
 /* http_listen — bind + listen on 0.0.0.0:port.  Returns the listen fd, or -1. */
 int http_listen(int port) {
+    g_http_stop = 0;
     signal(SIGPIPE, SIG_IGN_PTR);   /* a peer that hung up must not kill us */
+    signal(SIGTERM, (void*)http_on_signal);
+    signal(SIGINT,  (void*)http_on_signal);
 
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) { printf("socket() failed\n"); return -1; }
@@ -274,6 +317,7 @@ int http_listen(int port) {
         close(sfd);
         return -1;
     }
+    g_http_listen_fd = sfd;
     return sfd;
 }
 
@@ -285,13 +329,12 @@ int serve(int port) {
     printf("ClassyC http-serve listening on http://127.0.0.1:%d\n", port);
     fflush(stdout);
 
-    while (1) {
-        int cfd = accept(sfd, 0, 0);
-        if (cfd < 0) continue;
+    while (!http_should_stop()) {
+        int cfd = http_accept_wait(sfd);
+        if (cfd < 0) break;
         http_handle_client(cfd);
         close(cfd);
     }
-    /* not reached */
     close(sfd);
     return 0;
 }

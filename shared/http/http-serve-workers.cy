@@ -9,8 +9,9 @@
 #include "chan.h"
 #include <stdio.h>
 
-extern int  accept(int fd, void *addr, void *addrlen);
-extern int  close(int fd);
+extern int close(int fd);
+extern int http_should_stop(void);
+extern int http_accept_wait(int sfd);
 
 static void http_worker_loop(Chan<int> *jobs) {
     int cfd = 0;
@@ -37,10 +38,12 @@ int serve_workers(int port, int nworkers) {
            port, nworkers);
     fflush(stdout);
 
-    for (;;) {
-        int cfd = accept(sfd, 0, 0);
-        if (cfd < 0) continue;
+    while (!http_should_stop()) {
+        int cfd = http_accept_wait(sfd);
+        if (cfd < 0) break;
         jobs.Send(cfd);
     }
+    jobs.Close();
+    close(sfd);
     return 0;
 }

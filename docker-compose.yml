@@ -11,7 +11,7 @@ x-service-common: &service-common
 services:
   devices:
     <<: *service-common
-    command: /app/devices/build/release/safewatch-devices
+    command: ["/app/devices/build/release/safewatch-devices"]
     environment: &service-environment
       SAFEWATCH_JWT_SECRET: ${SAFEWATCH_JWT_SECRET:?Set SAFEWATCH_JWT_SECRET in .env}
       SAFEWATCH_ADMISSIONS_URL: http://admissions:8082
@@ -28,7 +28,7 @@ services:
 
   admissions:
     <<: *service-common
-    command: /app/admissions/build/release/safewatch-admissions
+    command: ["/app/admissions/build/release/safewatch-admissions"]
     environment:
       <<: *service-environment
     healthcheck:
@@ -40,7 +40,7 @@ services:
 
   sessions:
     <<: *service-common
-    command: /app/sessions/build/release/safewatch-sessions
+    command: ["/app/sessions/build/release/safewatch-sessions"]
     environment:
       <<: *service-environment
       SAFEWATCH_LOCAL_USERS_FILE: /app/sessions/local-users.json
@@ -57,7 +57,7 @@ services:
 
   gateway:
     <<: *service-common
-    command: /app/build/release/safewatch-gateway
+    command: ["/app/build/release/safewatch-gateway"]
     environment:
       <<: *service-environment
       SAFEWATCH_API_KEY: ${SAFEWATCH_API_KEY:?Set SAFEWATCH_API_KEY in .env}
