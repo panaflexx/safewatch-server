@@ -143,25 +143,25 @@ static bool valid_rtsp(String value) {
 }
 
 static dict camera_find(int id) {
-    return devices_db().QueryOne(
-        "SELECT " CAMERA_COLUMNS " FROM cameras WHERE id=?", "i", id);
+    dict p = { "id": id };
+    return devices_db().QueryOne("SELECT " CAMERA_COLUMNS " FROM cameras WHERE id=@id", p);
 }
 
 static Response* camera_row(int id) {
     dict row = camera_find(id);
-    if (row == 0) return resp_not_found(f"camera {id}");
-    return resp_ok(row.Json());
+    if (row == 0) throw HttpError.NotFound(f"camera {id}");
+    return Results.Ok(row);
 }
 
 static dict speaker_find(int id) {
-    return devices_db().QueryOne(
-        "SELECT " SPEAKER_COLUMNS " FROM speakers WHERE id=?", "i", id);
+    dict p = { "id": id };
+    return devices_db().QueryOne("SELECT " SPEAKER_COLUMNS " FROM speakers WHERE id=@id", p);
 }
 
 static Response* speaker_row(int id) {
     dict row = speaker_find(id);
-    if (row == 0) return resp_not_found(f"speaker {id}");
-    return resp_ok(row.Json());
+    if (row == 0) throw HttpError.NotFound(f"speaker {id}");
+    return Results.Ok(row);
 }
 
 [[HttpGet("/health")]]
@@ -170,7 +170,7 @@ static Response* devices_health(Request* req) {
     try {
         devices_db().QueryOne("SELECT 1 AS ok");
         dict body = { "ok": true, "service": "safewatch-devices" };
-        return resp_ok(body.Json());
+        return Results.Ok(body);
     } catch (SqliteError e) {
         return resp_500("database unavailable");
     }
@@ -179,39 +179,31 @@ static Response* devices_health(Request* req) {
 [[HttpGet("/api/v1/devices")]]
 static Response* devices_list(Request* req) {
     (void)req;
-    try {
-        owned auto cameras = devices_db().Query(
-            "SELECT " CAMERA_COLUMNS " FROM cameras ORDER BY id");
-        owned auto speakers = devices_db().Query(
-            "SELECT " SPEAKER_COLUMNS " FROM speakers ORDER BY id");
-        dict body = {
-            "total": cameras.Count() + speakers.Count(),
-            "cameras": cameras.ToDict(),
-            "speakers": speakers.ToDict()
-        };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    owned auto cameras = devices_db().Query(
+        "SELECT " CAMERA_COLUMNS " FROM cameras ORDER BY id");
+    owned auto speakers = devices_db().Query(
+        "SELECT " SPEAKER_COLUMNS " FROM speakers ORDER BY id");
+    dict body = {
+        "total": cameras.Count() + speakers.Count(),
+        "cameras": cameras.ToDict(),
+        "speakers": speakers.ToDict()
+    };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/devices/summary")]]
 static Response* devices_summary(Request* req) {
     (void)req;
-    try {
-        dict cameras = devices_db().QueryOne("SELECT COUNT(*) AS count FROM cameras");
-        dict speakers = devices_db().QueryOne("SELECT COUNT(*) AS count FROM speakers");
-        int camera_count = (int)cameras.count;
-        int speaker_count = (int)speakers.count;
-        dict body = {
-            "total": camera_count + speaker_count,
-            "cameras": camera_count,
-            "speakers": speaker_count
-        };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict cameras = devices_db().QueryOne("SELECT COUNT(*) AS count FROM cameras");
+    dict speakers = devices_db().QueryOne("SELECT COUNT(*) AS count FROM speakers");
+    int camera_count = (int)cameras.count;
+    int speaker_count = (int)speakers.count;
+    dict body = {
+        "total": camera_count + speaker_count,
+        "cameras": camera_count,
+        "speakers": speaker_count
+    };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/cameras")]]
@@ -224,117 +216,97 @@ static Response* cameras_list(Request* req) {
     String requested_mac = req.arg("mac_address");
     if (requested_mac != null && !requested_mac.Empty()) {
         mac = normalize_mac(requested_mac);
-        if (mac == null) return resp_bad_request("invalid MAC address");
+        if (mac == null) throw HttpError.BadRequest("invalid MAC address");
     }
-    try {
-        owned auto rows = devices_db().Query(
-            "SELECT " CAMERA_COLUMNS " FROM cameras"
-            " WHERE (?='' OR mac_address=?) ORDER BY id LIMIT ? OFFSET ?",
-            "ssii", mac, mac, limit, offset);
-        dict count = devices_db().QueryOne(
-            "SELECT COUNT(*) AS count FROM cameras WHERE (?='' OR mac_address=?)",
-            "ss", mac, mac);
-        dict body = { "total": (int)count.count, "cameras": rows.ToDict() };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = { "mac": mac, "limit": limit, "offset": offset };
+    owned auto rows = devices_db().Query(
+        "SELECT " CAMERA_COLUMNS " FROM cameras"
+        " WHERE (@mac='' OR mac_address=@mac) ORDER BY id LIMIT @limit OFFSET @offset", p);
+    dict count = devices_db().QueryOne(
+        "SELECT COUNT(*) AS count FROM cameras WHERE (@mac='' OR mac_address=@mac)", p);
+    dict body = { "total": (int)count.count, "cameras": rows.ToDict() };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/cameras/{id}")]]
 static Response* cameras_get(Request* req) {
     int id = req.argInt("id");
-    if (id <= 0) return resp_bad_request("positive camera id required");
-    try {
-        return camera_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (id <= 0) throw HttpError.BadRequest("positive camera id required");
+    return camera_row(id);
 }
 
 [[HttpPost("/api/v1/cameras")]]
 static Response* cameras_create(Request* req) {
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     if (!is_nonempty_string(req.body.rtsp_url))
-        return resp_bad_request("rtsp_url is required");
+        throw HttpError.BadRequest("rtsp_url is required");
     if (req.body.username != 0 && !is_string(req.body.username))
-        return resp_bad_request("username must be a string");
+        throw HttpError.BadRequest("username must be a string");
     if (req.body.password != 0 && !is_string(req.body.password))
-        return resp_bad_request("password must be a string");
+        throw HttpError.BadRequest("password must be a string");
     if (!is_nonempty_string(req.body.mac_address))
-        return resp_bad_request("mac_address is required");
+        throw HttpError.BadRequest("mac_address is required");
 
     String rtsp_url = ((String)(char*)req.body.rtsp_url).Trim();
-    if (!valid_rtsp(rtsp_url)) return resp_bad_request("rtsp_url must use rtsp:// or rtsps://");
+    if (!valid_rtsp(rtsp_url)) throw HttpError.BadRequest("rtsp_url must use rtsp:// or rtsps://");
     String username = optional_string(req.body.username, "");
     String password = optional_string(req.body.password, "");
     String mac = normalize_mac(((String)(char*)req.body.mac_address).Trim());
-    if (mac == null) return resp_bad_request("invalid MAC address");
+    if (mac == null) throw HttpError.BadRequest("invalid MAC address");
 
-    try {
-        if (devices_db().QueryOne("SELECT id FROM cameras WHERE mac_address=?", "s", mac) != 0)
-            return resp_conflict("camera MAC address already exists");
-        devices_db().Execute(
-            "INSERT INTO cameras(rtsp_url,username,password,mac_address) VALUES(?,?,?,?)",
-            "ssss", rtsp_url, username, password, mac);
-        dict created = camera_find((int)devices_db().LastInsertRowId());
-        return resp_created(created.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = { "rtsp_url": rtsp_url, "username": username, "password": password, "mac": mac };
+    if (devices_db().QueryOne("SELECT id FROM cameras WHERE mac_address=@mac", p) != 0)
+        throw HttpError.Conflict("camera MAC address already exists");
+    devices_db().Execute(
+        "INSERT INTO cameras(rtsp_url,username,password,mac_address)"
+        " VALUES(@rtsp_url,@username,@password,@mac)", p);
+    return Results.Created(camera_find((int)devices_db().LastInsertRowId()));
 }
 
 [[HttpPatch("/api/v1/cameras/{id}")]]
 static Response* cameras_update(Request* req) {
     int id = req.argInt("id");
-    if (id <= 0) return resp_bad_request("positive camera id required");
+    if (id <= 0) throw HttpError.BadRequest("positive camera id required");
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     if (req.body.rtsp_url != 0 && !is_nonempty_string(req.body.rtsp_url))
-        return resp_bad_request("rtsp_url must be a non-empty string");
+        throw HttpError.BadRequest("rtsp_url must be a non-empty string");
     if (req.body.username != 0 && !is_string(req.body.username))
-        return resp_bad_request("username must be a string");
+        throw HttpError.BadRequest("username must be a string");
     if (req.body.password != 0 && !is_string(req.body.password))
-        return resp_bad_request("password must be a string");
+        throw HttpError.BadRequest("password must be a string");
     if (req.body.mac_address != 0 && !is_nonempty_string(req.body.mac_address))
-        return resp_bad_request("mac_address must be a non-empty string");
+        throw HttpError.BadRequest("mac_address must be a non-empty string");
 
-    try {
-        dict current = devices_db().QueryOne("SELECT * FROM cameras WHERE id=?", "i", id);
-        if (current == 0) return resp_not_found(f"camera {id}");
-        String rtsp_url = optional_string(req.body.rtsp_url, (char*)current.rtsp_url).Trim();
-        if (!valid_rtsp(rtsp_url)) return resp_bad_request("rtsp_url must use rtsp:// or rtsps://");
-        String username = optional_string(req.body.username, (char*)current.username);
-        String password = optional_string(req.body.password, (char*)current.password);
-        String mac_input = optional_string(req.body.mac_address, (char*)current.mac_address);
-        String mac = normalize_mac(mac_input.Trim());
-        if (mac == null) return resp_bad_request("invalid MAC address");
+    dict qid = { "id": id };
+    dict current = devices_db().QueryOne("SELECT * FROM cameras WHERE id=@id", qid);
+    if (current == 0) throw HttpError.NotFound(f"camera {id}");
+    String rtsp_url = optional_string(req.body.rtsp_url, (char*)current.rtsp_url).Trim();
+    if (!valid_rtsp(rtsp_url)) throw HttpError.BadRequest("rtsp_url must use rtsp:// or rtsps://");
+    String username = optional_string(req.body.username, (char*)current.username);
+    String password = optional_string(req.body.password, (char*)current.password);
+    String mac_input = optional_string(req.body.mac_address, (char*)current.mac_address);
+    String mac = normalize_mac(mac_input.Trim());
+    if (mac == null) throw HttpError.BadRequest("invalid MAC address");
 
-        if (devices_db().QueryOne(
-                "SELECT id FROM cameras WHERE mac_address=? AND id<>?", "si", mac, id) != 0)
-            return resp_conflict("camera MAC address already exists");
-        devices_db().Execute(
-            "UPDATE cameras SET rtsp_url=?,username=?,password=?,mac_address=?,"
-            "updated_at=" NOW_UTC " WHERE id=?",
-            "ssssi", rtsp_url, username, password, mac, id);
-        return camera_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = { "rtsp_url": rtsp_url, "username": username, "password": password, "mac": mac, "id": id };
+    if (devices_db().QueryOne("SELECT id FROM cameras WHERE mac_address=@mac AND id<>@id", p) != 0)
+        throw HttpError.Conflict("camera MAC address already exists");
+    devices_db().Execute(
+        "UPDATE cameras SET rtsp_url=@rtsp_url,username=@username,password=@password,"
+        "mac_address=@mac,updated_at=" NOW_UTC " WHERE id=@id", p);
+    return camera_row(id);
 }
 
 [[HttpDelete("/api/v1/cameras/{id}")]]
 static Response* cameras_delete(Request* req) {
     int id = req.argInt("id");
-    if (id <= 0) return resp_bad_request("positive camera id required");
-    try {
-        if (devices_db().Execute("DELETE FROM cameras WHERE id=?", "i", id) == 0)
-            return resp_not_found(f"camera {id}");
-        return new Response(204, "No Content", "");
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (id <= 0) throw HttpError.BadRequest("positive camera id required");
+    dict p = { "id": id };
+    if (devices_db().Execute("DELETE FROM cameras WHERE id=@id", p) == 0)
+        throw HttpError.NotFound(f"camera {id}");
+    return Results.NoContent();
 }
 
 [[HttpGet("/api/v1/speakers")]]
@@ -347,125 +319,104 @@ static Response* speakers_list(Request* req) {
     String requested_mac = req.arg("mac_address");
     if (requested_mac != null && !requested_mac.Empty()) {
         mac = normalize_mac(requested_mac);
-        if (mac == null) return resp_bad_request("invalid MAC address");
+        if (mac == null) throw HttpError.BadRequest("invalid MAC address");
     }
-    try {
-        owned auto rows = devices_db().Query(
-            "SELECT " SPEAKER_COLUMNS " FROM speakers"
-            " WHERE (?='' OR mac_address=?) ORDER BY id LIMIT ? OFFSET ?",
-            "ssii", mac, mac, limit, offset);
-        dict count = devices_db().QueryOne(
-            "SELECT COUNT(*) AS count FROM speakers WHERE (?='' OR mac_address=?)",
-            "ss", mac, mac);
-        dict body = { "total": (int)count.count, "speakers": rows.ToDict() };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = { "mac": mac, "limit": limit, "offset": offset };
+    owned auto rows = devices_db().Query(
+        "SELECT " SPEAKER_COLUMNS " FROM speakers"
+        " WHERE (@mac='' OR mac_address=@mac) ORDER BY id LIMIT @limit OFFSET @offset", p);
+    dict count = devices_db().QueryOne(
+        "SELECT COUNT(*) AS count FROM speakers WHERE (@mac='' OR mac_address=@mac)", p);
+    dict body = { "total": (int)count.count, "speakers": rows.ToDict() };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/speakers/{id}")]]
 static Response* speakers_get(Request* req) {
     int id = req.argInt("id");
-    if (id <= 0) return resp_bad_request("positive speaker id required");
-    try {
-        return speaker_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (id <= 0) throw HttpError.BadRequest("positive speaker id required");
+    return speaker_row(id);
 }
 
 [[HttpPost("/api/v1/speakers")]]
 static Response* speakers_create(Request* req) {
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     if (!is_nonempty_string(req.body.ip_address))
-        return resp_bad_request("ip_address is required");
+        throw HttpError.BadRequest("ip_address is required");
     if (req.body.username != 0 && !is_string(req.body.username))
-        return resp_bad_request("username must be a string");
+        throw HttpError.BadRequest("username must be a string");
     if (req.body.password != 0 && !is_string(req.body.password))
-        return resp_bad_request("password must be a string");
+        throw HttpError.BadRequest("password must be a string");
     if (!is_nonempty_string(req.body.sip_extension))
-        return resp_bad_request("sip_extension is required");
+        throw HttpError.BadRequest("sip_extension is required");
     if (!is_nonempty_string(req.body.mac_address))
-        return resp_bad_request("mac_address is required");
+        throw HttpError.BadRequest("mac_address is required");
 
     String ip_address = ((String)(char*)req.body.ip_address).Trim();
-    if (!valid_server(ip_address)) return resp_bad_request("invalid IP address or hostname");
+    if (!valid_server(ip_address)) throw HttpError.BadRequest("invalid IP address or hostname");
     String username = optional_string(req.body.username, "");
     String password = optional_string(req.body.password, "");
     String sip_extension = ((String)(char*)req.body.sip_extension).Trim();
-    if (sip_extension.Length() > 64) return resp_bad_request("sip_extension is too long");
+    if (sip_extension.Length() > 64) throw HttpError.BadRequest("sip_extension is too long");
     String mac = normalize_mac(((String)(char*)req.body.mac_address).Trim());
-    if (mac == null) return resp_bad_request("invalid MAC address");
+    if (mac == null) throw HttpError.BadRequest("invalid MAC address");
 
-    try {
-        if (devices_db().QueryOne("SELECT id FROM speakers WHERE mac_address=?", "s", mac) != 0)
-            return resp_conflict("speaker MAC address already exists");
-        devices_db().Execute(
-            "INSERT INTO speakers(ip_address,username,password,sip_extension,mac_address)"
-            " VALUES(?,?,?,?,?)",
-            "sssss", ip_address, username, password, sip_extension, mac);
-        dict created = speaker_find((int)devices_db().LastInsertRowId());
-        return resp_created(created.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = { "ip": ip_address, "username": username, "password": password, "ext": sip_extension, "mac": mac };
+    if (devices_db().QueryOne("SELECT id FROM speakers WHERE mac_address=@mac", p) != 0)
+        throw HttpError.Conflict("speaker MAC address already exists");
+    devices_db().Execute(
+        "INSERT INTO speakers(ip_address,username,password,sip_extension,mac_address)"
+        " VALUES(@ip,@username,@password,@ext,@mac)", p);
+    return Results.Created(speaker_find((int)devices_db().LastInsertRowId()));
 }
 
 [[HttpPatch("/api/v1/speakers/{id}")]]
 static Response* speakers_update(Request* req) {
     int id = req.argInt("id");
-    if (id <= 0) return resp_bad_request("positive speaker id required");
+    if (id <= 0) throw HttpError.BadRequest("positive speaker id required");
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     if (req.body.ip_address != 0 && !is_nonempty_string(req.body.ip_address))
-        return resp_bad_request("ip_address must be a non-empty string");
+        throw HttpError.BadRequest("ip_address must be a non-empty string");
     if (req.body.username != 0 && !is_string(req.body.username))
-        return resp_bad_request("username must be a string");
+        throw HttpError.BadRequest("username must be a string");
     if (req.body.password != 0 && !is_string(req.body.password))
-        return resp_bad_request("password must be a string");
+        throw HttpError.BadRequest("password must be a string");
     if (req.body.sip_extension != 0 && !is_nonempty_string(req.body.sip_extension))
-        return resp_bad_request("sip_extension must be a non-empty string");
+        throw HttpError.BadRequest("sip_extension must be a non-empty string");
     if (req.body.mac_address != 0 && !is_nonempty_string(req.body.mac_address))
-        return resp_bad_request("mac_address must be a non-empty string");
+        throw HttpError.BadRequest("mac_address must be a non-empty string");
 
-    try {
-        dict current = devices_db().QueryOne("SELECT * FROM speakers WHERE id=?", "i", id);
-        if (current == 0) return resp_not_found(f"speaker {id}");
-        String ip_address = optional_string(req.body.ip_address, (char*)current.ip_address).Trim();
-        if (!valid_server(ip_address)) return resp_bad_request("invalid IP address or hostname");
-        String username = optional_string(req.body.username, (char*)current.username);
-        String password = optional_string(req.body.password, (char*)current.password);
-        String sip_extension = optional_string(
-            req.body.sip_extension, (char*)current.sip_extension).Trim();
-        if (sip_extension.Length() > 64) return resp_bad_request("sip_extension is too long");
-        String mac_input = optional_string(req.body.mac_address, (char*)current.mac_address);
-        String mac = normalize_mac(mac_input.Trim());
-        if (mac == null) return resp_bad_request("invalid MAC address");
+    dict qid = { "id": id };
+    dict current = devices_db().QueryOne("SELECT * FROM speakers WHERE id=@id", qid);
+    if (current == 0) throw HttpError.NotFound(f"speaker {id}");
+    String ip_address = optional_string(req.body.ip_address, (char*)current.ip_address).Trim();
+    if (!valid_server(ip_address)) throw HttpError.BadRequest("invalid IP address or hostname");
+    String username = optional_string(req.body.username, (char*)current.username);
+    String password = optional_string(req.body.password, (char*)current.password);
+    String sip_extension = optional_string(
+        req.body.sip_extension, (char*)current.sip_extension).Trim();
+    if (sip_extension.Length() > 64) throw HttpError.BadRequest("sip_extension is too long");
+    String mac_input = optional_string(req.body.mac_address, (char*)current.mac_address);
+    String mac = normalize_mac(mac_input.Trim());
+    if (mac == null) throw HttpError.BadRequest("invalid MAC address");
 
-        if (devices_db().QueryOne(
-                "SELECT id FROM speakers WHERE mac_address=? AND id<>?", "si", mac, id) != 0)
-            return resp_conflict("speaker MAC address already exists");
-        devices_db().Execute(
-            "UPDATE speakers SET ip_address=?,username=?,password=?,sip_extension=?,mac_address=?,"
-            "updated_at=" NOW_UTC " WHERE id=?",
-            "sssssi", ip_address, username, password, sip_extension, mac, id);
-        return speaker_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = { "ip": ip_address, "username": username, "password": password, "ext": sip_extension, "mac": mac, "id": id };
+    if (devices_db().QueryOne("SELECT id FROM speakers WHERE mac_address=@mac AND id<>@id", p) != 0)
+        throw HttpError.Conflict("speaker MAC address already exists");
+    devices_db().Execute(
+        "UPDATE speakers SET ip_address=@ip,username=@username,password=@password,"
+        "sip_extension=@ext,mac_address=@mac,updated_at=" NOW_UTC " WHERE id=@id", p);
+    return speaker_row(id);
 }
 
 [[HttpDelete("/api/v1/speakers/{id}")]]
 static Response* speakers_delete(Request* req) {
     int id = req.argInt("id");
-    if (id <= 0) return resp_bad_request("positive speaker id required");
-    try {
-        if (devices_db().Execute("DELETE FROM speakers WHERE id=?", "i", id) == 0)
-            return resp_not_found(f"speaker {id}");
-        return new Response(204, "No Content", "");
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (id <= 0) throw HttpError.BadRequest("positive speaker id required");
+    dict p = { "id": id };
+    if (devices_db().Execute("DELETE FROM speakers WHERE id=@id", p) == 0)
+        throw HttpError.NotFound(f"speaker {id}");
+    return Results.NoContent();
 }

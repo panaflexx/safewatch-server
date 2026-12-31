@@ -53,7 +53,8 @@ static String admission_validation_error(dict body, bool creating) {
 }
 
 static bool patient_exists(String id) {
-    return admissions_db().QueryOne("SELECT id FROM patients WHERE id=?", "s", id) != 0;
+    dict p = { "id": id };
+    return admissions_db().QueryOne("SELECT id FROM patients WHERE id=@id", p) != 0;
 }
 
 static dict admission_json(dict row) {
@@ -63,9 +64,10 @@ static dict admission_json(dict row) {
 }
 
 static Response* admission_row(String id) {
-    dict row = admissions_db().QueryOne("SELECT * FROM admissions WHERE id=?", "s", id);
-    if (row == 0) return resp_not_found("admission");
-    return resp_ok(admission_json(row).Json());
+    dict p = { "id": id };
+    dict row = admissions_db().QueryOne("SELECT * FROM admissions WHERE id=@id", p);
+    if (row == 0) throw HttpError.NotFound("admission");
+    return Results.Ok(admission_json(row));
 }
 
 static String database_now() {
@@ -86,64 +88,53 @@ static Response* admissions_list(Request* req) {
     if (active_text != null && !active_text.Empty()) {
         if (active_text == "true" || active_text == "1") active = 1;
         else if (active_text == "false" || active_text == "0") active = 0;
-        else return resp_bad_request("Active must be true or false");
+        else throw HttpError.BadRequest("Active must be true or false");
     }
-    try {
-        owned auto rows = admissions_db().Query(
-            "SELECT * FROM admissions WHERE (?='' OR patientId=?)"
-            " AND (?='' OR DeviceId=?) AND (?<0 OR Active=?)"
-            " ORDER BY CreateDateTime DESC,id LIMIT ? OFFSET ?",
-            "ssssiiii", patient, patient, device, device,
-            active, active, limit, offset);
-        for (int i = 0; i < rows.Count(); i++) admission_json(rows.Get(i));
-        dict count = admissions_db().QueryOne(
-            "SELECT COUNT(*) AS count FROM admissions WHERE (?='' OR patientId=?)"
-            " AND (?='' OR DeviceId=?) AND (?<0 OR Active=?)",
-            "ssssii", patient, patient, device, device, active, active);
-        dict body = { "total": (int)count.count, "admissions": rows.ToDict() };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = {
+        "patient": patient, "device": device, "active": active,
+        "limit": limit, "offset": offset
+    };
+    owned auto rows = admissions_db().Query(
+        "SELECT * FROM admissions WHERE (@patient='' OR patientId=@patient)"
+        " AND (@device='' OR DeviceId=@device) AND (@active<0 OR Active=@active)"
+        " ORDER BY CreateDateTime DESC,id LIMIT @limit OFFSET @offset", p);
+    for (int i = 0; i < rows.Count(); i++) admission_json(rows.Get(i));
+    dict count = admissions_db().QueryOne(
+        "SELECT COUNT(*) AS count FROM admissions WHERE (@patient='' OR patientId=@patient)"
+        " AND (@device='' OR DeviceId=@device) AND (@active<0 OR Active=@active)", p);
+    dict body = { "total": (int)count.count, "admissions": rows.ToDict() };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/admissions/summary")]]
 static Response* admissions_summary(Request* req) {
     (void)req;
-    try {
-        dict counts = admissions_db().QueryOne(
-            "SELECT COUNT(*) AS total,"
-            " COALESCE(SUM(CASE WHEN Active=1 THEN 1 ELSE 0 END),0) AS active,"
-            " COALESCE(SUM(CASE WHEN Active=0 THEN 1 ELSE 0 END),0) AS removed"
-            " FROM admissions");
-        dict body = {
-            "total": (int)counts.total,
-            "active": (int)counts.active,
-            "removed": (int)counts.removed
-        };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict counts = admissions_db().QueryOne(
+        "SELECT COUNT(*) AS total,"
+        " COALESCE(SUM(CASE WHEN Active=1 THEN 1 ELSE 0 END),0) AS active,"
+        " COALESCE(SUM(CASE WHEN Active=0 THEN 1 ELSE 0 END),0) AS removed"
+        " FROM admissions");
+    dict body = {
+        "total": (int)counts.total,
+        "active": (int)counts.active,
+        "removed": (int)counts.removed
+    };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/admissions/{id}")]]
 static Response* admissions_get(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid admission id required");
-    try {
-        return admission_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid admission id required");
+    return admission_row(id);
 }
 
 [[HttpPost("/api/v1/admissions")]]
 static Response* admissions_create(Request* req) {
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     String validation = admission_validation_error(req.body, true);
-    if (validation != null) return resp_bad_request(validation);
+    if (validation != null) throw HttpError.BadRequest(validation);
     String id = sw_string_or(req.body.id, null);
     String patient = ((String)(char*)req.body.patientId).Trim();
     String csn = ((String)(char*)req.body.CSN).Trim();
@@ -159,79 +150,78 @@ static Response* admissions_create(Request* req) {
     if (created != null) created = created.Trim();
     if (removed != null) removed = removed.Trim();
     bool active = req.body.Active != 0 ? (int)req.body.Active != 0 : true;
-    try {
-        if (!patient_exists(patient)) return resp_bad_request("patientId does not exist");
-        if (id != null
-            && admissions_db().QueryOne("SELECT id FROM admissions WHERE id=?", "s", id) != 0)
-            return resp_conflict("admission id already exists");
-        admissions_db().Execute(
-            "INSERT INTO admissions(id,patientId,CSN,Location,DeviceId,Note,"
-            "AddDateTime,CreateDateTime,RemoveDateTime,Active) VALUES("
-            "COALESCE(?,lower(hex(randomblob(8)))),?,?,?,?,?,"
-            "COALESCE(?," ADMISSION_UTC_NOW "),COALESCE(?," ADMISSION_UTC_NOW "),?,?)",
-            "sssssssssi", id, patient, csn, location,
-            device, note, added, created, removed, active);
-        dict row = admissions_db().QueryOne(
-            "SELECT * FROM admissions WHERE rowid=?", "l", admissions_db().LastInsertRowId());
-        return resp_created(admission_json(row).Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+
+    if (!patient_exists(patient)) throw HttpError.BadRequest("patientId does not exist");
+    dict p = {
+        "id": id, "patient": patient, "csn": csn, "location": location,
+        "device": device, "note": note, "added": added, "created": created,
+        "removed": removed, "active": active
+    };
+    if (id != null
+        && admissions_db().QueryOne("SELECT id FROM admissions WHERE id=@id", p) != 0)
+        throw HttpError.Conflict("admission id already exists");
+    admissions_db().Execute(
+        "INSERT INTO admissions(id,patientId,CSN,Location,DeviceId,Note,"
+        "AddDateTime,CreateDateTime,RemoveDateTime,Active) VALUES("
+        "COALESCE(@id,lower(hex(randomblob(8)))),@patient,@csn,@location,@device,@note,"
+        "COALESCE(@added," ADMISSION_UTC_NOW "),COALESCE(@created," ADMISSION_UTC_NOW "),@removed,@active)", p);
+    dict qrow = { "rowid": (long)admissions_db().LastInsertRowId() };
+    dict row = admissions_db().QueryOne("SELECT * FROM admissions WHERE rowid=@rowid", qrow);
+    return Results.Created(admission_json(row));
 }
 
 [[HttpPatch("/api/v1/admissions/{id}")]]
 static Response* admissions_update(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid admission id required");
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid admission id required");
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     String validation = admission_validation_error(req.body, false);
-    if (validation != null) return resp_bad_request(validation);
-    try {
-        dict current = admissions_db().QueryOne("SELECT * FROM admissions WHERE id=?", "s", id);
-        if (current == 0) return resp_not_found("admission");
-        String patient = sw_string_or(req.body.patientId, (char*)current.patientId).Trim();
-        String csn = sw_string_or(req.body.CSN, (char*)current.CSN).Trim();
-        String location = sw_string_or(req.body.Location, (char*)current.Location).Trim();
-        String device = (char*)current.DeviceId;
-        String note = (char*)current.Note;
-        if ("DeviceId" in req.body) device = sw_string_or(req.body.DeviceId, null);
-        if ("Note" in req.body) note = sw_string_or(req.body.Note, null);
-        if (device != null) device = device.Trim();
-        String added = sw_string_or(req.body.AddDateTime, (char*)current.AddDateTime).Trim();
-        String created = sw_string_or(req.body.CreateDateTime, (char*)current.CreateDateTime).Trim();
-        String removed = (char*)current.RemoveDateTime;
-        bool active = (int)current.Active != 0;
-        if ("RemoveDateTime" in req.body) removed = sw_string_or(req.body.RemoveDateTime, null);
-        if ("Active" in req.body) {
-            active = (int)req.body.Active != 0;
-            if (active) removed = null;
-            else if (removed == null) removed = database_now();
-        }
-        if (removed != null) removed = removed.Trim();
-        if (!patient_exists(patient)) return resp_bad_request("patientId does not exist");
-        admissions_db().Execute(
-            "UPDATE admissions SET patientId=?,CSN=?,Location=?,DeviceId=?,Note=?,"
-            "AddDateTime=?,CreateDateTime=?,RemoveDateTime=?,Active=? WHERE id=?",
-            "ssssssssis", patient, csn, location, device,
-            note, added, created, removed, active, id);
-        return admission_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
+    if (validation != null) throw HttpError.BadRequest(validation);
+
+    dict qid = { "id": id };
+    dict current = admissions_db().QueryOne("SELECT * FROM admissions WHERE id=@id", qid);
+    if (current == 0) throw HttpError.NotFound("admission");
+    String patient = sw_string_or(req.body.patientId, (char*)current.patientId).Trim();
+    String csn = sw_string_or(req.body.CSN, (char*)current.CSN).Trim();
+    String location = sw_string_or(req.body.Location, (char*)current.Location).Trim();
+    String device = (char*)current.DeviceId;
+    String note = (char*)current.Note;
+    if ("DeviceId" in req.body) device = sw_string_or(req.body.DeviceId, null);
+    if ("Note" in req.body) note = sw_string_or(req.body.Note, null);
+    if (device != null) device = device.Trim();
+    String added = sw_string_or(req.body.AddDateTime, (char*)current.AddDateTime).Trim();
+    String created = sw_string_or(req.body.CreateDateTime, (char*)current.CreateDateTime).Trim();
+    String removed = (char*)current.RemoveDateTime;
+    bool active = (int)current.Active != 0;
+    if ("RemoveDateTime" in req.body) removed = sw_string_or(req.body.RemoveDateTime, null);
+    if ("Active" in req.body) {
+        active = (int)req.body.Active != 0;
+        if (active) removed = null;
+        else if (removed == null) removed = database_now();
     }
+    if (removed != null) removed = removed.Trim();
+    if (!patient_exists(patient)) throw HttpError.BadRequest("patientId does not exist");
+
+    dict p = {
+        "id": id, "patient": patient, "csn": csn, "location": location,
+        "device": device, "note": note, "added": added, "created": created,
+        "removed": removed, "active": active
+    };
+    admissions_db().Execute(
+        "UPDATE admissions SET patientId=@patient,CSN=@csn,Location=@location,"
+        "DeviceId=@device,Note=@note,AddDateTime=@added,CreateDateTime=@created,"
+        "RemoveDateTime=@removed,Active=@active WHERE id=@id", p);
+    return admission_row(id);
 }
 
 [[HttpDelete("/api/v1/admissions/{id}")]]
 static Response* admissions_remove(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid admission id required");
-    try {
-        int changed = admissions_db().Execute(
-            "UPDATE admissions SET Active=0,RemoveDateTime=" ADMISSION_UTC_NOW " WHERE id=?",
-            "s", id);
-        if (changed == 0) return resp_not_found("admission");
-        return admission_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid admission id required");
+    dict p = { "id": id };
+    int changed = admissions_db().Execute(
+        "UPDATE admissions SET Active=0,RemoveDateTime=" ADMISSION_UTC_NOW " WHERE id=@id", p);
+    if (changed == 0) throw HttpError.NotFound("admission");
+    return admission_row(id);
 }

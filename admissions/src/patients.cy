@@ -38,9 +38,10 @@ static String patient_validation_error(dict body, bool creating) {
 }
 
 static Response* patient_row(String id) {
-    dict row = admissions_db().QueryOne("SELECT * FROM patients WHERE id=?", "s", id);
-    if (row == 0) return resp_not_found("patient");
-    return resp_ok(row.Json());
+    dict p = { "id": id };
+    dict row = admissions_db().QueryOne("SELECT * FROM patients WHERE id=@id", p);
+    if (row == 0) throw HttpError.NotFound("patient");
+    return Results.Ok(row);
 }
 
 [[HttpGet("/api/v1/patients")]]
@@ -50,38 +51,29 @@ static Response* patients_list(Request* req) {
     if (limit <= 0 || limit > 500) limit = 100;
     if (offset < 0) offset = 0;
     String external = req.arg("externalPtId") ?? "";
-    try {
-        owned auto rows = admissions_db().Query(
-            "SELECT * FROM patients WHERE (?='' OR externalPtId=?)"
-            " ORDER BY Last,First,id LIMIT ? OFFSET ?",
-            "ssii", external, external, limit, offset);
-        dict count = admissions_db().QueryOne(
-            "SELECT COUNT(*) AS count FROM patients WHERE (?='' OR externalPtId=?)",
-            "ss", external, external);
-        dict body = { "total": (int)count.count, "patients": rows.ToDict() };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = { "external": external, "limit": limit, "offset": offset };
+    owned auto rows = admissions_db().Query(
+        "SELECT * FROM patients WHERE (@external='' OR externalPtId=@external)"
+        " ORDER BY Last,First,id LIMIT @limit OFFSET @offset", p);
+    dict count = admissions_db().QueryOne(
+        "SELECT COUNT(*) AS count FROM patients WHERE (@external='' OR externalPtId=@external)", p);
+    dict body = { "total": (int)count.count, "patients": rows.ToDict() };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/patients/{id}")]]
 static Response* patients_get(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid patient id required");
-    try {
-        return patient_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid patient id required");
+    return patient_row(id);
 }
 
 [[HttpPost("/api/v1/patients")]]
 static Response* patients_create(Request* req) {
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     String validation = patient_validation_error(req.body, true);
-    if (validation != null) return resp_bad_request(validation);
+    if (validation != null) throw HttpError.BadRequest(validation);
     String id = sw_string_or(req.body.id, null);
     if (id != null) id = id.Trim();
     String first = ((String)(char*)req.body.First).Trim();
@@ -90,68 +82,68 @@ static Response* patients_create(Request* req) {
     String external = sw_string_or(req.body.externalPtId, null);
     if (external != null) external = external.Trim();
     String sex = ((String)(char*)req.body.sex).Trim();
-    try {
-        if (id != null
-            && admissions_db().QueryOne("SELECT id FROM patients WHERE id=?", "s", id) != 0)
-            return resp_conflict("patient id already exists");
-        if (external != null
-            && admissions_db().QueryOne("SELECT id FROM patients WHERE externalPtId=?", "s", external) != 0)
-            return resp_conflict("externalPtId already exists");
-        admissions_db().Execute(
-            "INSERT INTO patients(id,First,Last,DOB,externalPtId,sex)"
-            " VALUES(COALESCE(?,lower(hex(randomblob(8)))),?,?,?,?,?)",
-            "ssssss", id, first, last, dob, external, sex);
-        dict created = admissions_db().QueryOne(
-            "SELECT * FROM patients WHERE rowid=?", "l", admissions_db().LastInsertRowId());
-        return resp_created(created.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+
+    dict p = {
+        "id": id, "first": first, "last": last,
+        "dob": dob, "external": external, "sex": sex
+    };
+    if (id != null
+        && admissions_db().QueryOne("SELECT id FROM patients WHERE id=@id", p) != 0)
+        throw HttpError.Conflict("patient id already exists");
+    if (external != null
+        && admissions_db().QueryOne("SELECT id FROM patients WHERE externalPtId=@external", p) != 0)
+        throw HttpError.Conflict("externalPtId already exists");
+    admissions_db().Execute(
+        "INSERT INTO patients(id,First,Last,DOB,externalPtId,sex)"
+        " VALUES(COALESCE(@id,lower(hex(randomblob(8)))),@first,@last,@dob,@external,@sex)", p);
+    dict qrow = { "rowid": (long)admissions_db().LastInsertRowId() };
+    dict created = admissions_db().QueryOne("SELECT * FROM patients WHERE rowid=@rowid", qrow);
+    return Results.Created(created);
 }
 
 [[HttpPatch("/api/v1/patients/{id}")]]
 static Response* patients_update(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid patient id required");
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid patient id required");
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     String validation = patient_validation_error(req.body, false);
-    if (validation != null) return resp_bad_request(validation);
-    try {
-        dict current = admissions_db().QueryOne("SELECT * FROM patients WHERE id=?", "s", id);
-        if (current == 0) return resp_not_found("patient");
-        String first = sw_string_or(req.body.First, (char*)current.First).Trim();
-        String last = sw_string_or(req.body.Last, (char*)current.Last).Trim();
-        String dob = sw_string_or(req.body.DOB, (char*)current.DOB).Trim();
-        String sex = sw_string_or(req.body.sex, (char*)current.sex).Trim();
-        String external = (char*)current.externalPtId;
-        if ("externalPtId" in req.body) external = sw_string_or(req.body.externalPtId, null);
-        if (external != null) external = external.Trim();
-        if (external != null
-            && admissions_db().QueryOne(
-                "SELECT id FROM patients WHERE externalPtId=? AND id<>?", "ss", external, id) != 0)
-            return resp_conflict("externalPtId already exists");
-        admissions_db().Execute(
-            "UPDATE patients SET First=?,Last=?,DOB=?,externalPtId=?,sex=? WHERE id=?",
-            "ssssss", first, last, dob, external, sex, id);
-        return patient_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (validation != null) throw HttpError.BadRequest(validation);
+
+    dict qid = { "id": id };
+    dict current = admissions_db().QueryOne("SELECT * FROM patients WHERE id=@id", qid);
+    if (current == 0) throw HttpError.NotFound("patient");
+    String first = sw_string_or(req.body.First, (char*)current.First).Trim();
+    String last = sw_string_or(req.body.Last, (char*)current.Last).Trim();
+    String dob = sw_string_or(req.body.DOB, (char*)current.DOB).Trim();
+    String sex = sw_string_or(req.body.sex, (char*)current.sex).Trim();
+    String external = (char*)current.externalPtId;
+    if ("externalPtId" in req.body) external = sw_string_or(req.body.externalPtId, null);
+    if (external != null) external = external.Trim();
+
+    dict p = {
+        "id": id, "first": first, "last": last,
+        "dob": dob, "external": external, "sex": sex
+    };
+    if (external != null
+        && admissions_db().QueryOne(
+            "SELECT id FROM patients WHERE externalPtId=@external AND id<>@id", p) != 0)
+        throw HttpError.Conflict("externalPtId already exists");
+    admissions_db().Execute(
+        "UPDATE patients SET First=@first,Last=@last,DOB=@dob,"
+        "externalPtId=@external,sex=@sex WHERE id=@id", p);
+    return patient_row(id);
 }
 
 [[HttpDelete("/api/v1/patients/{id}")]]
 static Response* patients_delete(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid patient id required");
-    try {
-        if (admissions_db().QueryOne(
-                "SELECT id FROM admissions WHERE patientId=? LIMIT 1", "s", id) != 0)
-            return resp_conflict("patient has admissions");
-        if (admissions_db().Execute("DELETE FROM patients WHERE id=?", "s", id) == 0)
-            return resp_not_found("patient");
-        return sw_no_content();
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid patient id required");
+    dict p = { "id": id };
+    if (admissions_db().QueryOne(
+            "SELECT id FROM admissions WHERE patientId=@id LIMIT 1", p) != 0)
+        throw HttpError.Conflict("patient has admissions");
+    if (admissions_db().Execute("DELETE FROM patients WHERE id=@id", p) == 0)
+        throw HttpError.NotFound("patient");
+    return Results.NoContent();
 }

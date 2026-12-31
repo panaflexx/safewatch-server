@@ -186,6 +186,7 @@ int main(int argc, char** argv) {
 
     if (workers < 1) workers = 1;
     if (workers > 32) workers = 32;
+    route_init();
     printf("SafeWatch gateway listening on http://127.0.0.1:%d (%d workers)\n", port, workers);
     printf("  devices: %s\n", g_devices_url);
     printf("  admissions: %s\n", g_admissions_url);

@@ -106,14 +106,18 @@ static Response* scope_write_request(Request* req) {
 }
 
 Response* app_handle(Request* req) {
-    if (req.path.StartsWith("/api/")) {
-        String authorization = req.header("Authorization");
-        if (!auth_bearer_valid(authorization, g_admissions_jwt_secret)) return unauthorized();
-        Response* denied = scope_write_request(req);
-        if (denied != null) return denied;
+    try {
+        if (req.path.StartsWith("/api/")) {
+            String authorization = req.header("Authorization");
+            if (!auth_bearer_valid(authorization, g_admissions_jwt_secret)) return unauthorized();
+            Response* denied = scope_write_request(req);
+            if (denied != null) return denied;
+        }
+        owned Response* response = route_dispatch(req);
+        return scope_read_response(req, move response);
+    } catch (SqliteError e) {
+        return resp_500("database operation failed");
     }
-    owned Response* response = route_dispatch(req);
-    return scope_read_response(req, move response);
 }
 
 static String env_or(String name, String fallback) {
@@ -165,6 +169,7 @@ int main(int argc, char** argv) {
     if (db_path == ":memory:") workers = 1;
     if (workers < 1) workers = 1;
     if (workers > 32) workers = 32;
+    route_init();
     printf("SafeWatch admissions API listening on http://127.0.0.1:%d (%d workers)\n", port, workers);
     for (auto route in route_list())
         printf("  %-6s %s\n", route.method, route.path);

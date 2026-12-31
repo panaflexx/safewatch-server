@@ -56,13 +56,15 @@ static String contact_validation_error(dict body, bool creating) {
 }
 
 static bool contact_admission_exists(String id) {
-    return admissions_db().QueryOne("SELECT id FROM admissions WHERE id=?", "s", id) != 0;
+    dict p = { "id": id };
+    return admissions_db().QueryOne("SELECT id FROM admissions WHERE id=@id", p) != 0;
 }
 
 static Response* contact_row(String id) {
-    dict row = admissions_db().QueryOne("SELECT * FROM contacts WHERE id=?", "s", id);
-    if (row == 0) return resp_not_found("contact");
-    return resp_ok(row.Json());
+    dict p = { "id": id };
+    dict row = admissions_db().QueryOne("SELECT * FROM contacts WHERE id=@id", p);
+    if (row == 0) throw HttpError.NotFound("contact");
+    return Results.Ok(row);
 }
 
 [[HttpGet("/api/v1/contacts")]]
@@ -73,53 +75,42 @@ static Response* contacts_list(Request* req) {
     if (offset < 0) offset = 0;
     String admission = req.arg("AddId") ?? "";
     String role = req.arg("Role") ?? "";
-    try {
-        owned auto rows = admissions_db().Query(
-            "SELECT * FROM contacts WHERE (?='' OR AddId=?) AND (?='' OR Role=?)"
-            " ORDER BY Last,First,id LIMIT ? OFFSET ?",
-            "ssssii", admission, admission, role, role, limit, offset);
-        dict count = admissions_db().QueryOne(
-            "SELECT COUNT(*) AS count FROM contacts WHERE (?='' OR AddId=?) AND (?='' OR Role=?)",
-            "ssss", admission, admission, role, role);
-        dict body = { "total": (int)count.count, "contacts": rows.ToDict() };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    dict p = { "admission": admission, "role": role, "limit": limit, "offset": offset };
+    owned auto rows = admissions_db().Query(
+        "SELECT * FROM contacts WHERE (@admission='' OR AddId=@admission)"
+        " AND (@role='' OR Role=@role) ORDER BY Last,First,id LIMIT @limit OFFSET @offset", p);
+    dict count = admissions_db().QueryOne(
+        "SELECT COUNT(*) AS count FROM contacts WHERE (@admission='' OR AddId=@admission)"
+        " AND (@role='' OR Role=@role)", p);
+    dict body = { "total": (int)count.count, "contacts": rows.ToDict() };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/admissions/{id}/contacts")]]
 static Response* admission_contacts_list(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid admission id required");
-    try {
-        if (!contact_admission_exists(id)) return resp_not_found("admission");
-        owned auto rows = admissions_db().Query(
-            "SELECT * FROM contacts WHERE AddId=? ORDER BY Last,First,id", "s", id);
-        dict body = { "total": rows.Count(), "contacts": rows.ToDict() };
-        return resp_ok(body.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid admission id required");
+    if (!contact_admission_exists(id)) throw HttpError.NotFound("admission");
+    dict p = { "id": id };
+    owned auto rows = admissions_db().Query(
+        "SELECT * FROM contacts WHERE AddId=@id ORDER BY Last,First,id", p);
+    dict body = { "total": rows.Count(), "contacts": rows.ToDict() };
+    return Results.Ok(body);
 }
 
 [[HttpGet("/api/v1/contacts/{id}")]]
 static Response* contacts_get(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid contact id required");
-    try {
-        return contact_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid contact id required");
+    return contact_row(id);
 }
 
 [[HttpPost("/api/v1/contacts")]]
 static Response* contacts_create(Request* req) {
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     String validation = contact_validation_error(req.body, true);
-    if (validation != null) return resp_bad_request(validation);
+    if (validation != null) throw HttpError.BadRequest(validation);
     String id = sw_string_or(req.body.id, null);
     String admission = ((String)(char*)req.body.AddId).Trim();
     String first = ((String)(char*)req.body.First).Trim();
@@ -133,71 +124,72 @@ static Response* contacts_create(Request* req) {
     if (created != null) created = created.Trim();
     if (notified != null) notified = notified.Trim();
     if (expiration != null) expiration = expiration.Trim();
-    try {
-        if (!contact_admission_exists(admission)) return resp_bad_request("AddId does not exist");
-        if (id != null
-            && admissions_db().QueryOne("SELECT id FROM contacts WHERE id=?", "s", id) != 0)
-            return resp_conflict("contact id already exists");
-        admissions_db().Execute(
-            "INSERT INTO contacts(id,AddId,First,Last,Phone,Role,CreateDate,"
-            "LastNotification,ExpirationDateTime) VALUES("
-            "COALESCE(?,lower(hex(randomblob(8)))),?,?,?,?,?,COALESCE(?," CONTACT_UTC_NOW "),?,?)",
-            "sssssssss", id, admission, first, last,
-            phone, role, created, notified, expiration);
-        dict row = admissions_db().QueryOne(
-            "SELECT * FROM contacts WHERE rowid=?", "l", admissions_db().LastInsertRowId());
-        return resp_created(row.Json());
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+
+    if (!contact_admission_exists(admission)) throw HttpError.BadRequest("AddId does not exist");
+    dict p = {
+        "id": id, "admission": admission, "first": first, "last": last,
+        "phone": phone, "role": role, "created": created,
+        "notified": notified, "expiration": expiration
+    };
+    if (id != null
+        && admissions_db().QueryOne("SELECT id FROM contacts WHERE id=@id", p) != 0)
+        throw HttpError.Conflict("contact id already exists");
+    admissions_db().Execute(
+        "INSERT INTO contacts(id,AddId,First,Last,Phone,Role,CreateDate,"
+        "LastNotification,ExpirationDateTime) VALUES("
+        "COALESCE(@id,lower(hex(randomblob(8)))),@admission,@first,@last,@phone,@role,"
+        "COALESCE(@created," CONTACT_UTC_NOW "),@notified,@expiration)", p);
+    dict qrow = { "rowid": (long)admissions_db().LastInsertRowId() };
+    dict row = admissions_db().QueryOne("SELECT * FROM contacts WHERE rowid=@rowid", qrow);
+    return Results.Created(row);
 }
 
 [[HttpPatch("/api/v1/contacts/{id}")]]
 static Response* contacts_update(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid contact id required");
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid contact id required");
     if (req.body == 0 || req.body.Type() != DICT_OBJECT)
-        return resp_bad_request("JSON object body required");
+        throw HttpError.BadRequest("JSON object body required");
     String validation = contact_validation_error(req.body, false);
-    if (validation != null) return resp_bad_request(validation);
-    try {
-        dict current = admissions_db().QueryOne("SELECT * FROM contacts WHERE id=?", "s", id);
-        if (current == 0) return resp_not_found("contact");
-        String admission = sw_string_or(req.body.AddId, (char*)current.AddId).Trim();
-        String first = sw_string_or(req.body.First, (char*)current.First).Trim();
-        String last = sw_string_or(req.body.Last, (char*)current.Last).Trim();
-        String phone = sw_string_or(req.body.Phone, (char*)current.Phone).Trim();
-        String role = sw_string_or(req.body.Role, (char*)current.Role).Trim();
-        String created = sw_string_or(req.body.CreateDate, (char*)current.CreateDate).Trim();
-        String notified = (char*)current.LastNotification;
-        String expiration = (char*)current.ExpirationDateTime;
-        if ("LastNotification" in req.body)
-            notified = sw_string_or(req.body.LastNotification, null);
-        if ("ExpirationDateTime" in req.body)
-            expiration = sw_string_or(req.body.ExpirationDateTime, null);
-        if (notified != null) notified = notified.Trim();
-        if (expiration != null) expiration = expiration.Trim();
-        if (!contact_admission_exists(admission)) return resp_bad_request("AddId does not exist");
-        admissions_db().Execute(
-            "UPDATE contacts SET AddId=?,First=?,Last=?,Phone=?,Role=?,CreateDate=?,"
-            "LastNotification=?,ExpirationDateTime=? WHERE id=?",
-            "sssssssss", admission, first, last, phone,
-            role, created, notified, expiration, id);
-        return contact_row(id);
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (validation != null) throw HttpError.BadRequest(validation);
+
+    dict qid = { "id": id };
+    dict current = admissions_db().QueryOne("SELECT * FROM contacts WHERE id=@id", qid);
+    if (current == 0) throw HttpError.NotFound("contact");
+    String admission = sw_string_or(req.body.AddId, (char*)current.AddId).Trim();
+    String first = sw_string_or(req.body.First, (char*)current.First).Trim();
+    String last = sw_string_or(req.body.Last, (char*)current.Last).Trim();
+    String phone = sw_string_or(req.body.Phone, (char*)current.Phone).Trim();
+    String role = sw_string_or(req.body.Role, (char*)current.Role).Trim();
+    String created = sw_string_or(req.body.CreateDate, (char*)current.CreateDate).Trim();
+    String notified = (char*)current.LastNotification;
+    String expiration = (char*)current.ExpirationDateTime;
+    if ("LastNotification" in req.body)
+        notified = sw_string_or(req.body.LastNotification, null);
+    if ("ExpirationDateTime" in req.body)
+        expiration = sw_string_or(req.body.ExpirationDateTime, null);
+    if (notified != null) notified = notified.Trim();
+    if (expiration != null) expiration = expiration.Trim();
+    if (!contact_admission_exists(admission)) throw HttpError.BadRequest("AddId does not exist");
+
+    dict p = {
+        "id": id, "admission": admission, "first": first, "last": last,
+        "phone": phone, "role": role, "created": created,
+        "notified": notified, "expiration": expiration
+    };
+    admissions_db().Execute(
+        "UPDATE contacts SET AddId=@admission,First=@first,Last=@last,Phone=@phone,"
+        "Role=@role,CreateDate=@created,LastNotification=@notified,"
+        "ExpirationDateTime=@expiration WHERE id=@id", p);
+    return contact_row(id);
 }
 
 [[HttpDelete("/api/v1/contacts/{id}")]]
 static Response* contacts_delete(Request* req) {
     String id = req.arg("id");
-    if (!sw_id_ok(id)) return resp_bad_request("valid contact id required");
-    try {
-        if (admissions_db().Execute("DELETE FROM contacts WHERE id=?", "s", id) == 0)
-            return resp_not_found("contact");
-        return sw_no_content();
-    } catch (SqliteError e) {
-        return resp_500("database operation failed");
-    }
+    if (!sw_id_ok(id)) throw HttpError.BadRequest("valid contact id required");
+    dict p = { "id": id };
+    if (admissions_db().Execute("DELETE FROM contacts WHERE id=@id", p) == 0)
+        throw HttpError.NotFound("contact");
+    return Results.NoContent();
 }

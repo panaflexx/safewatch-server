@@ -10,11 +10,15 @@ static Response* unauthorized() {
 }
 
 Response* app_handle(Request* req) {
-    if (req.path == "/api/v1/auth/login") return route_dispatch(req);
-    if (req.path.StartsWith("/api/")
-        && !auth_bearer_valid(req.header("Authorization"), g_sessions_jwt_secret))
-        return unauthorized();
-    return route_dispatch(req);
+    try {
+        if (req.path == "/api/v1/auth/login") return route_dispatch(req);
+        if (req.path.StartsWith("/api/")
+            && !auth_bearer_valid(req.header("Authorization"), g_sessions_jwt_secret))
+            return unauthorized();
+        return route_dispatch(req);
+    } catch (SqliteError e) {
+        return resp_500("database operation failed");
+    }
 }
 
 static String env_or(String name, String fallback) {
@@ -84,6 +88,7 @@ int main(int argc, char** argv) {
     if (db_path == ":memory:") workers = 1;
     if (workers < 1) workers = 1;
     if (workers > 32) workers = 32;
+    route_init();
     printf("SafeWatch session API listening on http://127.0.0.1:%d (%d workers)\n", port, workers);
     for (auto route in route_list())
         printf("  %-6s %s\n", route.method, route.path);
